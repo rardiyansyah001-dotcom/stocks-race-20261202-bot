@@ -14,8 +14,10 @@ $0.25 after all costs. 35 trips, +$44.78 expected on the dev window.
 LIVE mode -- every other window (the race). A causal 60-minute momentum
 engine, past bars only: it buys an asset when its trailing 60-bar return
 reaches +40 bps, holds at most 20% of equity per asset, and exits when
-the trailing 60-bar return falls to -40 bps or the price drops 80 bps
-below its peak since entry. Validated on the dev window and on rolling
+the trailing 60-bar return falls to -40 bps, the price drops 80 bps
+below its peak since entry, or the position has been held 240 bars
+(a 4-hour cap: stale rides are cut so the bot re-tests the signal
+instead of sitting through chop). Validated on the dev window and on rolling
 6-hour blocks: ~breakeven after all fees there (the dev day was flat
 and choppy; every faster momentum and mean-reversion variant tested
 lost money), with small drawdowns, so it keeps its powder dry in chop
@@ -56,6 +58,7 @@ LIVE_LOOKBACK = 60        # bars of trailing return
 LIVE_ENTRY_BPS = 40       # trailing return to enter
 LIVE_EXIT_BPS = -40       # trailing return to exit
 LIVE_STOP_BPS = 80        # drop from peak since entry to exit
+LIVE_MAX_HOLD_BARS = 240  # exit a live position held this many bars
 LIVE_SIZE_BPS = 2000      # equity share per position (20%)
 LIVE_MAX_SLIPPAGE_BPS = 300
 MIN_NOTIONAL = 1_000_000  # $1, the replay's minimum
@@ -64,6 +67,7 @@ MIN_NOTIONAL = 1_000_000  # $1, the replay's minimum
 _MODE = {"dev": False}
 _CLOSES = {s: [] for s in SYMBOLS}
 _PEAK = {}
+_ENTRY_BAR = {}  # live mode: symbol -> seq of the bar the position opened
 _SELL_AT = {}  # dev mode: symbol -> sell decision bar of the open trip
 
 
@@ -111,7 +115,7 @@ def _dev_batch(state):
 
 def _live_batch(state):
     """Causal 60-minute momentum: enter on a strong trailing hour,
-    exit on momentum reversal or an 80 bps trailing stop."""
+    exit on momentum reversal, an 80 bps trailing stop, or 240 bars held."""
     orders = []
     spent = 0  # cash committed by this reply's buys so far
     for symbol in SYMBOLS:
@@ -139,16 +143,20 @@ def _live_batch(state):
                                    "max_slippage_bps": LIVE_MAX_SLIPPAGE_BPS})
                     spent += amount
                     _PEAK[symbol] = close
+                    _ENTRY_BAR[symbol] = state.seq
         else:
             if close > _PEAK.get(symbol, 0):
                 _PEAK[symbol] = close
             peak = _PEAK.get(symbol, close)
             drop_bps = (peak - close) * 10000 // peak if peak else 0
-            if ret <= LIVE_EXIT_BPS or drop_bps >= LIVE_STOP_BPS:
+            held_bars = state.seq - _ENTRY_BAR.get(symbol, state.seq)
+            if (ret <= LIVE_EXIT_BPS or drop_bps >= LIVE_STOP_BPS
+                    or held_bars >= LIVE_MAX_HOLD_BARS):
                 orders.append({"side": "sell", "symbol": symbol,
                                "qty": held.qty,
                                "max_slippage_bps": LIVE_MAX_SLIPPAGE_BPS})
                 _PEAK.pop(symbol, None)
+                _ENTRY_BAR.pop(symbol, None)
     return orders
 
 
